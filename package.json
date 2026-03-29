@@ -1,0 +1,27 @@
+{
+  "name": "inventory-item-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "worker": "node src/worker.js",
+    "db:init": "node scripts/init-sqlite.js",
+    "db:seed": "node scripts/seed.js",
+    "env:sync": "node scripts/sync-env.js",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "node scripts/init-sqlite.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0",
+    "bullmq": "^5.12.12",
+    "express": "^4.21.2",
+    "ioredis": "^5.4.1"
+  },
+  "devDependencies": {
+    "prisma": "^5.22.0",
+    "supertest": "^7.0.0"
+  }
+}

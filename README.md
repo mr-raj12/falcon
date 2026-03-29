@@ -1,0 +1,249 @@
+# Inventory Item API
+
+Node.js + Express inventory API backed by SQLite, Prisma, and optional Redis/BullMQ.
+
+This implementation follows the original challenge contract:
+
+- `status` is derived from `quantity` and never accepted as input
+- `sku` is immutable once created
+- `quantity` must be an integer greater than or equal to `0`
+- `PUT /items/:sku` accepts only `name`, `category`, and `quantity`
+
+It also incorporates the high-scale guide where it fits the contract:
+
+- local SQLite database so no external SQL server is required
+- optional Redis cache for `GET /items/:sku`
+- optional idempotency support through `Idempotency-Key`
+- optional BullMQ background alerts when an item transitions to `out_of_stock`
+- database constraints plus a partial index for status filtering
+
+## Endpoints
+
+### Create item
+
+```http
+POST /items
+Content-Type: application/json
+
+{
+  "sku": "ABC-123",
+  "name": "Widget",
+  "category": "hardware",
+  "quantity": 12
+}
+```
+
+### List items
+
+```http
+GET /items
+GET /items?status=available
+GET /items?status=low_stock
+GET /items?status=out_of_stock
+```
+
+### Get item
+
+```http
+GET /items/ABC-123
+```
+
+### Update item
+
+`PUT` accepts any subset of `name`, `category`, and `quantity`.
+
+```http
+PUT /items/ABC-123
+Content-Type: application/json
+
+{
+  "quantity": 4
+}
+```
+
+### Delete item
+
+```http
+DELETE /items/ABC-123
+```
+
+## Setup
+
+1. Install dependencies:
+
+   ```powershell
+   npm install
+   ```
+
+2. Copy the environment template if you want to override the defaults. If you skip this, the app uses a local SQLite file automatically:
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+3. Generate the Prisma client:
+
+   ```powershell
+   npm run prisma:generate
+   ```
+
+4. Initialize the database. By default this creates the local SQLite file at `~/.inventory-item-api/dev.db`:
+
+   ```powershell
+   npm run prisma:migrate
+   ```
+
+   This also auto-seeds a starter inventory dataset the first time.
+
+5. If you want a fresh random dataset later:
+
+   ```powershell
+   npm run db:seed -- --fresh
+   ```
+
+6. Start the API server:
+
+   ```powershell
+   npm run dev
+   ```
+
+7. If you want Redis-backed alerts, set `REDIS_URL` and start the background worker in another terminal:
+
+   ```powershell
+   npm run worker
+   ```
+
+## Quick Start
+
+```powershell
+npm install
+npm run prisma:generate
+npm run prisma:migrate
+npm run dev
+```
+
+After that, open a second terminal and try:
+
+```powershell
+Invoke-RestMethod -Method Get -Uri "http://localhost:3000/items"
+```
+
+## Manual Testing
+
+### 1. List the seeded items
+
+```powershell
+Invoke-RestMethod -Method Get -Uri "http://localhost:3000/items"
+```
+
+### 2. Filter by status
+
+```powershell
+Invoke-RestMethod -Method Get -Uri "http://localhost:3000/items?status=available"
+Invoke-RestMethod -Method Get -Uri "http://localhost:3000/items?status=low_stock"
+Invoke-RestMethod -Method Get -Uri "http://localhost:3000/items?status=out_of_stock"
+```
+
+### 3. Fetch one item by SKU
+
+Use any SKU from the list above.
+
+```powershell
+Invoke-RestMethod -Method Get -Uri "http://localhost:3000/items/ELE-1234"
+```
+
+### 4. Create a new item
+
+```powershell
+$body = @{
+  sku = "DEMO-1001"
+  name = "Demo Sensor"
+  category = "electronics"
+  quantity = 18
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+  -Method Post `
+  -Uri "http://localhost:3000/items" `
+  -Headers @{ "Idempotency-Key" = "create-demo-001" } `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+### 5. Confirm duplicate SKU protection
+
+Run the same command again. It should replay the same response if the `Idempotency-Key` matches.
+
+To verify the raw duplicate error without idempotency, use:
+
+```powershell
+curl.exe -i -X POST "http://localhost:3000/items" -H "Content-Type: application/json" -d "{\"sku\":\"DEMO-1001\",\"name\":\"Demo Sensor\",\"category\":\"electronics\",\"quantity\":18}"
+```
+
+That should return `409 Conflict`.
+
+### 6. Update name, category, or quantity
+
+```powershell
+$body = @{
+  quantity = 4
+  name = "Demo Sensor V2"
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+  -Method Put `
+  -Uri "http://localhost:3000/items/DEMO-1001" `
+  -Headers @{ "Idempotency-Key" = "update-demo-001" } `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+The response status should become `low_stock`.
+
+### 7. Force out-of-stock
+
+```powershell
+$body = @{
+  quantity = 0
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+  -Method Put `
+  -Uri "http://localhost:3000/items/DEMO-1001" `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+The response status should become `out_of_stock`.
+
+### 8. Validate rejected fields
+
+```powershell
+curl.exe -i -X PUT "http://localhost:3000/items/DEMO-1001" -H "Content-Type: application/json" -d "{\"sku\":\"NOPE-1\",\"status\":\"available\"}"
+```
+
+This should return `422`.
+
+### 9. Delete an item
+
+```powershell
+Invoke-RestMethod -Method Delete -Uri "http://localhost:3000/items/DEMO-1001"
+```
+
+### 10. Confirm 404 after deletion
+
+```powershell
+curl.exe -i http://localhost:3000/items/DEMO-1001
+```
+
+## Notes
+
+- `created_at` is generated by the server/database.
+- Duplicate `sku` creation returns `409 Conflict`.
+- Missing items return `404 Not Found`.
+- Invalid payloads return `400` for malformed JSON and `422` for validation errors.
+- `Idempotency-Key` is supported for `POST`, `PUT`, and `DELETE`. Without Redis it still works for the current process via an in-memory cache.
+- `REDIS_URL` is optional. If you leave it unset, the app uses in-memory cache/alert fallbacks and still runs fully against SQLite.
+- The API defaults to a local SQLite file at `~/.inventory-item-api/dev.db` when `DATABASE_URL` is not set, so you can run it without any external database setup.
+- If you prefer a project-relative SQLite file instead, uncomment `DATABASE_URL` in `.env.example` and point it wherever you want.
+- `npm run db:seed -- --fresh` clears existing items and inserts a new random starter dataset.
